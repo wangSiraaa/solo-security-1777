@@ -197,8 +197,75 @@ python3 -m subtitle_studio --store /tmp/sub import /tmp/fangyuan-classic.json
    - 别名包括 `min_font_size`、`max_font_size`、`max_line_width`、`width` 等；
    - 条件对象是纯数据。相同规范条件在一次 lock 中只评估一次。
 
-## 本地 JSON API（可选）
+## 封片修补工作台（可离线复核的精确覆盖）
 
+在“锁定画布”之上再叠一层**封片修补**：每枚封片有独立编号、已封胶面，覆盖水平或
+垂直相邻的**恰好两格**，不能旋向使用、裁开或互相重叠。工作台只用*实际锁定画布*
+与一份**带原版编号的实检图**推导待修墨格，不接受手工填的方格表。
+
+```python
+bench = studio.mounting()            # 与 store 同根，可换进程重开
+
+# 实检图：只标表膜已脱落的格；必须能追回 lock 与画布内容哈希
+insp = bench.seal_inspection(lock_id, [[0, 0], [1, 0], [0, 1], [1, 1]])
+
+# 片盒：唯一编号 + 朝向（H 横 / V 竖，不可旋转）
+box = {"pieces": [
+    {"piece_id": "h1", "orientation": "H"},
+    {"piece_id": "h2", "orientation": "H"},
+]}
+
+case = bench.plan_case(lock_id, insp["inspection_id"], box)
+# 待修墨格 = ink(lock) ∩ damaged(insp)；落点册是精确覆盖
+print(case["status"], case["status_label"])   # ready / 出库
+print(case["record"])                          # [[0,0,'h1'], [1,0,'h2']]
+```
+
+要点：
+
+- **待修墨格**由锁定矩阵的墨格与实检标记求交；若实检标到非墨格会被记录为
+  `ignored_damaged_non_ink`，标到画布外则拒绝。
+- **缝**：每条相邻边可单独许可或禁止（`seams={"allowed": [...], "forbidden": [...]}`）；
+  跨页缝写入 `forbidden` 后绝不相连。
+- **落点记录**按首格 `(行, 列)` 再按片号排序；有多套配法时取该串记录**字典序在前**
+  的一套（搜索按首格行、列、片号升序，故回得的即规范最小解）。
+- **状态**：有精确覆盖即 `ready`（出库）；片不够但盒未声明齐件为 `awaiting_stock`
+  （候补）；已知齐件仍拼不满为 `return_material`（退料）。`geometry_feasible`
+  另标“若片无限是否可铺”。
+
+反问某枚候选片为何不可用：
+
+```python
+bench.explain_case_candidate(case["case_id"], {"orientation": "V", "x": 0, "y": 0})
+# -> problems 里会出现 touches_intact_ink / crosses_forbidden_seam / misses_repair_site
+```
+
+复核与出库：
+
+```python
+bench.read_case_diagram(case["case_id"])   # 第二位馆员在另一进程打开实际留存配片图
+bench.verify_case(case["case_id"])         # 从 lock+实检重算并与落点册比对
+bench.issue_case(case["case_id"])          # 首次出库；片号入全局领用账
+bench.issue_case(case["case_id"])          # 二次出库被拒，绝不交出第二套已用材料
+```
+
+片号一旦出库即记入 `piece_ledger.json`；新案重开同一物理片盒时会把这些片视为
+`issued_elsewhere`，既不会再发，也不会用来拼 `ready`。commands 见下：
+
+```bash
+python3 -m subtitle_studio --store "$ST" inspect "$LOCK" --damaged 0,0 1,0 0,1 1,1
+python3 -m subtitle_studio --store "$ST" box '{"pieces":[{"piece_id":"h1","orientation":"H"},{"piece_id":"h2","orientation":"H"}]}'
+python3 -m subtitle_studio --store "$ST" plan-case "$LOCK" "$INSP" --box boxA --case-id caseA
+python3 -m subtitle_studio --store "$ST" open-case caseA
+python3 -m subtitle_studio --store "$ST" explain caseA --orientation V --x 0 --y 0
+python3 -m subtitle_studio --store "$ST" issue-case caseA
+python3 -m subtitle_studio --store "$ST" verify-case caseA
+```
+
+内置验收里用 2×2 四格全损、两横片出库；换成钩形 `(0,0)、(1,0)、(0,1)、(0,2)` 两横片
+修不了（`awaiting_stock`）；方阵改成一横一竖也拼不满（`return_material`）。
+
+## 本地 JSON API（可选）
 ```bash
 python3 -m subtitle_studio --store /tmp/sub serve --host 127.0.0.1 --port 8765
 ```
@@ -217,6 +284,11 @@ curl http://127.0.0.1:8765/api/locks/<lock_id>/canvas
 # 旧准入令牌是否仍对当前包修订有效；失效时返回 409
 curl http://127.0.0.1:8765/api/admissions/<admission_id>/verify
 ```
+
+封片工作台还提供：`POST /api/inspections`、`POST /api/boxes`、
+`POST /api/cases/plan`、`GET /api/cases`、`GET /api/cases/<id>`、
+`GET /api/cases/<id>/diagram`、`GET /api/cases/<id>/verify`、
+`POST /api/cases/<id>/explain`、`POST /api/cases/<id>/issue`。
 
 ## 测试
 

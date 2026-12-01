@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import json
 
 from .analysis import AdmissionReport, analyze_package
@@ -12,6 +12,9 @@ from .engine import BUILTIN_FALLBACK_ID, BUILTIN_FALLBACK_OPS, execute_declarati
 from .errors import StaleAdmissionError, StudioError
 from .package import Package, load_package_file, parse_package_data
 from .profiles import ClassicPolicy, ImportLimits, LayoutProfile, MachinePolicy
+
+if TYPE_CHECKING:
+    from .mounting import MountingWorkbench
 
 
 class FontStudio:
@@ -422,3 +425,12 @@ class FontStudio:
 
     read_virtual_canvas = read_canvas
     read_back_canvas = read_canvas
+
+    # ---------- mounting-film repair workbench ----------
+
+    def mounting(self) -> "MountingWorkbench":
+        """Return an offline repair workbench bound to this store."""
+
+        from .mounting import MountingWorkbench
+
+        return MountingWorkbench(self)

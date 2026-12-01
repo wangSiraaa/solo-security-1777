@@ -56,6 +56,15 @@ def make_handler(studio: FontStudio) -> type[BaseHTTPRequestHandler]:
                             "POST /api/layouts/lock",
                             "GET /api/locks/<id>",
                             "GET /api/locks/<id>/canvas",
+                            "POST /api/inspections",
+                            "POST /api/boxes",
+                            "POST /api/cases/plan",
+                            "GET /api/cases",
+                            "GET /api/cases/<id>",
+                            "GET /api/cases/<id>/diagram",
+                            "GET /api/cases/<id>/verify",
+                            "POST /api/cases/<id>/explain",
+                            "POST /api/cases/<id>/issue",
                         ],
                     })
                     return
@@ -86,6 +95,22 @@ def make_handler(studio: FontStudio) -> type[BaseHTTPRequestHandler]:
                     self._json(200, studio.get_lock(parts[2]))
                     return
 
+                if path == "api/cases":
+                    self._json(200, {"cases": studio.mounting().list_cases()})
+                    return
+                if path == "api/inspections":
+                    self._json(200, {"inspections": studio.mounting().list_inspections()})
+                    return
+                if len(parts) == 4 and parts[:2] == ["api", "cases"] and parts[3] == "diagram":
+                    self._json(200, studio.mounting().read_case_diagram(parts[2]))
+                    return
+                if len(parts) == 4 and parts[:2] == ["api", "cases"] and parts[3] == "verify":
+                    self._json(200, studio.mounting().verify_case(parts[2]))
+                    return
+                if len(parts) == 3 and parts[:2] == ["api", "cases"]:
+                    self._json(200, studio.mounting().open_case(parts[2]))
+                    return
+
                 self._json(404, {"error": "not_found", "path": self.path})
             except StaleAdmissionError as exc:
                 self._json(409, {"valid": False, "error": "stale_admission", "message": str(exc)})
@@ -95,6 +120,7 @@ def make_handler(studio: FontStudio) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
             path = parsed.path.strip("/")
+            parts = path.split("/")
             try:
                 if path == "api/packages/import":
                     raw = self._read_json(studio.limits.max_package_bytes)
@@ -118,6 +144,51 @@ def make_handler(studio: FontStudio) -> type[BaseHTTPRequestHandler]:
                         lock_id=body.get("lock_id"),
                     )
                     self._json(201, lock)
+                    return
+                if path == "api/inspections":
+                    body = self._read_json(64_000)
+                    if not isinstance(body, dict):
+                        raise StudioError("inspection body must be an object")
+                    inspection = studio.mounting().seal_inspection(
+                        body.get("lock_id"),
+                        body.get("damaged", []),
+                        inspection_id=body.get("inspection_id"),
+                    )
+                    self._json(201, inspection)
+                    return
+                if path == "api/boxes":
+                    body = self._read_json(64_000)
+                    if not isinstance(body, dict):
+                        raise StudioError("box body must be an object")
+                    box = studio.mounting().save_box(
+                        body, box_id=body.get("box_id")
+                    )
+                    self._json(201, box)
+                    return
+                if path == "api/cases/plan":
+                    body = self._read_json(64_000)
+                    if not isinstance(body, dict):
+                        raise StudioError("plan body must be an object")
+                    case = studio.mounting().plan_case(
+                        body.get("lock_id"),
+                        body.get("inspection_id"),
+                        body.get("box", body.get("pieces", [])),
+                        body.get("seams"),
+                        case_id=body.get("case_id"),
+                        declared_complete=body.get("declared_complete"),
+                    )
+                    self._json(201, case)
+                    return
+                if len(parts) == 4 and parts[:2] == ["api", "cases"] and parts[3] == "explain":
+                    body = self._read_json(64_000)
+                    if not isinstance(body, dict):
+                        raise StudioError("explain body must be an object")
+                    result = studio.mounting().explain_case_candidate(parts[2], body)
+                    self._json(200, result)
+                    return
+                if len(parts) == 4 and parts[:2] == ["api", "cases"] and parts[3] == "issue":
+                    result = studio.mounting().issue_case(parts[2])
+                    self._json(200, result)
                     return
                 self._json(404, {"error": "not_found", "path": self.path})
             except StaleAdmissionError as exc:

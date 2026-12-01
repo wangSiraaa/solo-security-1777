@@ -59,3 +59,35 @@ class CycleDetected(GlyphRenderError):
 
 class LayoutOverflow(StudioError):
     """The locked profile has no feasible canvas area for the text."""
+
+
+class MountingError(StudioError):
+    """Base class for mounting-film repair (patch-plan) errors."""
+
+
+class InspectionMismatchError(MountingError):
+    """An inspection chart does not belong to the locked revision/canvas."""
+
+
+class MaterialUnavailableError(MountingError):
+    """A sealed case cannot be fulfilled from the current piece box."""
+
+    def __init__(self, case_id: str, missing: list[str], *, used_elsewhere: bool = False):
+        self.case_id = case_id
+        self.missing = missing
+        self.used_elsewhere = used_elsewhere
+        if used_elsewhere:
+            message = (
+                f"case {case_id}: pieces already issued to another sealed case: "
+                f"{', '.join(missing)}"
+            )
+        else:
+            message = (
+                f"case {case_id}: sealed plan needs pieces no longer in the box: "
+                f"{', '.join(missing)}"
+            )
+        super().__init__(message)
+
+
+class MountingSearchError(MountingError):
+    """The exact-cover search exceeded its node budget."""

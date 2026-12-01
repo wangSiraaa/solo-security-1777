@@ -4,12 +4,17 @@ from .errors import (
     BudgetExceeded,
     CanvasOverflow,
     CycleDetected,
+    InspectionMismatchError,
+    MaterialUnavailableError,
+    MountingError,
+    MountingSearchError,
     PackageFormatError,
     PackageQuotaError,
     StaleAdmissionError,
     StudioError,
 )
 from .studio import FontStudio
+from .mounting import MountingWorkbench, Piece, Placement, Seams, explain_candidate
 
 # Descriptive aliases for integrators looking for an importer/compositor.
 FontImporter = FontStudio
@@ -29,6 +34,15 @@ __all__ = [
     "BudgetExceeded",
     "CanvasOverflow",
     "CycleDetected",
+    "MountingWorkbench",
+    "MountingError",
+    "InspectionMismatchError",
+    "MaterialUnavailableError",
+    "MountingSearchError",
+    "Piece",
+    "Placement",
+    "Seams",
+    "explain_candidate",
 ]
 
 __version__ = "1.0.0"

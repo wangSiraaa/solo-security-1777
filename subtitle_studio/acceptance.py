@@ -192,7 +192,95 @@ def run_acceptance(verbose: bool = True) -> dict[str, Any]:
         assert "梦" not in classic["promised_chars"]
         _step(checks, "live_preserves_actually_cheap_conditional_glyph", {})
 
+        # 7. Mounting-film repair workbench: derive repair cells from the sealed
+        # lock + an actual inspection, then play the numbered piece box.
+        bench = _mounting_narrative(studio)
+        _step(checks, "mounting_film_workbench", bench)
+        say("[ok] mounting workbench: 2x2 ready, hook needs stock, sealed case reopens")
+
     return {"ok": True, "checks": checks}
+
+
+def _mounting_narrative(studio: FontStudio) -> dict[str, Any]:
+    square = {
+        "id": "mount-square",
+        "fallback": "?",
+        "glyphs": {"A": "shape", "?": "ask"},
+        "primitives": {
+            "shape": [{"op": "block", "x": 0, "y": 0, "w": 2, "h": 2}],
+            "ask": [{"op": "block", "x": 0, "y": 0, "w": 1, "h": 1}],
+        },
+    }
+    hook = {
+        "id": "mount-hook",
+        "fallback": "?",
+        "glyphs": {"A": "hook", "?": "ask"},
+        "primitives": {
+            "hook": [
+                {"op": "block", "x": 0, "y": 0, "w": 2, "h": 1},
+                {"op": "block", "x": 0, "y": 1, "w": 1, "h": 1},
+                {"op": "block", "x": 0, "y": 2, "w": 1, "h": 1},
+            ],
+            "ask": [{"op": "block", "x": 0, "y": 0, "w": 1, "h": 1}],
+        },
+    }
+    studio.import_dict(square)
+    studio.import_dict(hook)
+    bench = studio.mounting()
+
+    square_lock = studio.lock_layout("A", package_id="mount-square", line_width=16)
+    square_insp = bench.seal_inspection(
+        square_lock["lock_id"], [[0, 0], [1, 0], [0, 1], [1, 1]]
+    )
+    two_h = {
+        "pieces": [
+            {"piece_id": "h1", "orientation": "H"},
+            {"piece_id": "h2", "orientation": "H"},
+        ]
+    }
+    ready = bench.plan_case(square_lock["lock_id"], square_insp["inspection_id"], two_h)
+    assert ready["status"] == "ready"
+    assert ready["record"] == [[0, 0, "h1"], [1, 0, "h2"]]
+    assert bench.verify_case(ready["case_id"])["matches"]
+
+    hook_lock = studio.lock_layout("A", package_id="mount-hook", line_width=16)
+    hook_insp = bench.seal_inspection(
+        hook_lock["lock_id"], [[0, 0], [1, 0], [0, 1], [0, 2]]
+    )
+    short = bench.plan_case(hook_lock["lock_id"], hook_insp["inspection_id"], two_h)
+    assert short["status"] == "awaiting_stock"
+    assert short["geometry_feasible"]  # tileable in principle, just under-stocked
+
+    one_h_one_v = {
+        "pieces": [
+            {"piece_id": "h1", "orientation": "H"},
+            {"piece_id": "v1", "orientation": "V"},
+        ]
+    }
+    return_material = bench.plan_case(
+        square_lock["lock_id"],
+        square_insp["inspection_id"],
+        one_h_one_v,
+        declared_complete=True,
+    )
+    assert return_material["status"] == "return_material"
+
+    # Reissuing already-issued pieces must not yield a second set.
+    bench.issue_case(ready["case_id"])
+    from .errors import MaterialUnavailableError
+
+    try:
+        bench.issue_case(ready["case_id"])
+        raise AssertionError("second issue of the same case was allowed")
+    except MaterialUnavailableError:
+        pass
+
+    return {
+        "ready_case": ready["case_id"],
+        "ready_record": ready["record"],
+        "hook_status": short["status"],
+        "return_material_status": return_material["status"],
+    }
 
 
 if __name__ == "__main__":

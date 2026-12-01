@@ -165,6 +165,196 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_cell_list(values: list[str] | None) -> list[list[int]]:
+    cells: list[list[int]] = []
+    for value in values or []:
+        for piece in value.replace(";", " ").split():
+            if not piece:
+                continue
+            try:
+                x_str, y_str = piece.split(",")
+                cells.append([int(x_str), int(y_str)])
+            except ValueError as exc:
+                raise ValueError(f"expected cell as x,y: {piece!r}") from exc
+    return cells
+
+
+def _parse_edge_flags(values: list[str] | None) -> list[dict[str, list[int]]]:
+    edges: list[dict[str, list[int]]] = []
+    for value in values or []:
+        try:
+            left, right = value.split(":")
+            ax, ay = (int(v) for v in left.split(","))
+            bx, by = (int(v) for v in right.split(","))
+        except ValueError as exc:
+            raise ValueError(f"expected edge as x,y:x,y: {value!r}") from exc
+        edges.append({"a": [ax, ay], "b": [bx, by]})
+    return edges
+
+
+def _load_json_arg(value: str) -> Any:
+    path = Path(value)
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(value)
+
+
+def cmd_inspect(args: argparse.Namespace) -> int:
+    studio = _studio(args)
+    damaged = _parse_cell_list(args.damaged)
+    inspection = studio.mounting().seal_inspection(
+        args.lock_id, damaged, inspection_id=args.inspection_id
+    )
+    if args.format == "json":
+        _print_json(inspection)
+    else:
+        cells = " ".join(f"{c[0]},{c[1]}" for c in inspection["damaged"])
+        print(f"sealed inspection: {inspection['inspection_id']}")
+        print(f"  lock: {inspection['lock_id']}")
+        print(f"  canvas hash: {inspection['canvas_hash'][:12]}")
+        print(f"  damaged ({len(inspection['damaged'])}): {cells}")
+    return 0
+
+
+def cmd_box(args: argparse.Namespace) -> int:
+    studio = _studio(args)
+    raw = _load_json_arg(args.source)
+    if args.complete:
+        if isinstance(raw, dict):
+            raw = dict(raw, declared_complete=True)
+        else:
+            raw = {"pieces": raw, "declared_complete": True}
+    box = studio.mounting().save_box(raw, box_id=args.box_id)
+    if args.format == "json":
+        _print_json(box)
+    else:
+        h = sum(1 for p in box["pieces"] if p["orientation"] == "H")
+        v = sum(1 for p in box["pieces"] if p["orientation"] == "V")
+        print(f"saved box: {box['box_id']}")
+        print(f"  pieces: {len(box['pieces'])} (H={h}, V={v})")
+        print(f"  declared_complete: {box['declared_complete']}")
+        print(f"  ids: {' '.join(p['piece_id'] for p in box['pieces'])}")
+    return 0
+
+
+def cmd_plan_case(args: argparse.Namespace) -> int:
+    studio = _studio(args)
+    bench = studio.mounting()
+    box = bench.get_box(args.box) if args.box else _load_json_arg(args.box_file)
+    seams: dict[str, Any] = {}
+    if args.seams:
+        seams = _load_json_arg(args.seams)
+    forbid = _parse_edge_flags(args.forbid)
+    allow = _parse_edge_flags(args.allow)
+    if forbid:
+        seams = dict(seams, forbidden=list(seams.get("forbidden", [])) + forbid)
+    if allow:
+        seams = dict(seams, allowed=list(seams.get("allowed", [])) + allow)
+    declared = True if args.complete else None
+    case = bench.plan_case(
+        args.lock_id,
+        args.inspection_id,
+        box,
+        seams,
+        case_id=args.case_id,
+        declared_complete=declared,
+    )
+    if args.format == "json":
+        _print_json(case)
+    else:
+        print(f"sealed case: {case['case_id']}")
+        print(f"  status: {case['status']} ({case['status_label']})")
+        print(f"  reasons: {', '.join(case['reasons'])}")
+        print(f"  repair cells ({len(case['repair_cells'])}): {case['repair_cells']}")
+        print(f"  geometry_tileable: {case['geometry_feasible']}")
+        if case["record"]:
+            print("  placement ledger (row, col, piece):")
+            for row, col, pid in case["record"]:
+                print(f"    ({row},{col}) {pid}")
+            print(f"  used: {' '.join(case['used_pieces'])}")
+        print(f"  unused: {' '.join(case['unused_pieces']) or '(none)'}")
+        print(f"open the retained diagram with: open-case {case['case_id']}")
+    return 0
+
+
+def cmd_open_case(args: argparse.Namespace) -> int:
+    studio = _studio(args)
+    opened = studio.mounting().open_case(args.case_id)
+    if args.format == "json":
+        _print_json(opened)
+    else:
+        print(f"case {opened['case_id']}  status={opened['status']} ({opened['status_label']})")
+        print(opened["diagram"])
+        if opened["legend"]:
+            print("legend:", ", ".join(f"{k}={v}" for k, v in opened["legend"].items()))
+    return 0
+
+
+def cmd_explain(args: argparse.Namespace) -> int:
+    studio = _studio(args)
+    candidate: dict[str, Any]
+    if args.cells:
+        cells = _parse_cell_list(args.cells)
+        if len(cells) != 2:
+            raise ValueError("--cells needs exactly two x,y pairs")
+        candidate = {"cells": cells}
+    elif args.x is not None and args.y is not None:
+        candidate = {"orientation": args.orientation, "x": args.x, "y": args.y}
+    else:
+        raise ValueError("give either --cells 'x,y x,y' or --x/--y/--orientation")
+    if args.piece:
+        candidate["piece_id"] = args.piece
+    result = studio.mounting().explain_case_candidate(args.case_id, candidate)
+    if args.format == "json":
+        _print_json(result)
+    else:
+        print(f"candidate {result['piece_id'] or '(unnamed)'} at {result['cells']}: {result['summary']}")
+        if result["problems"]:
+            print(f"  problems: {', '.join(result['problems'])}")
+    return 0
+
+
+def cmd_issue_case(args: argparse.Namespace) -> int:
+    studio = _studio(args)
+    result = studio.mounting().issue_case(args.case_id)
+    if args.format == "json":
+        _print_json(result)
+    else:
+        print(f"issued case {result['case_id']} ({result['status_label']})")
+        print(f"  pieces: {' '.join(result['issued_piece_ids'])}")
+        print(f"  unused: {' '.join(result['unused_pieces']) or '(none)'}")
+    return 0
+
+
+def cmd_verify_case(args: argparse.Namespace) -> int:
+    studio = _studio(args)
+    result = studio.mounting().verify_case(args.case_id)
+    if args.format == "json":
+        _print_json(result)
+    else:
+        print(f"case {result['case_id']}: {'MATCH' if result['matches'] else 'MISMATCH'}")
+        if not result["matches"]:
+            print(f"  expected: {result['expected_record']}")
+            print(f"  recomputed: {result['recomputed_record']}")
+    return 0 if result["matches"] else 4
+
+
+def cmd_list_cases(args: argparse.Namespace) -> int:
+    studio = _studio(args)
+    cases = studio.mounting().list_cases()
+    if args.format == "json":
+        _print_json(cases)
+    else:
+        for case in cases:
+            print(
+                f"{case['case_id']}\t{case['status']}({case['status_label']})\t"
+                f"cells={len(case['repair_cells'])}\tused={','.join(case['used_pieces'])}"
+            )
+        if not cases:
+            print("(no sealed cases)")
+    return 0
+
+
 def cmd_selftest(args: argparse.Namespace) -> int:
     from .acceptance import run_acceptance
 
@@ -245,6 +435,64 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=8765)
     p_serve.set_defaults(func=cmd_serve)
+
+    # ---- mounting-film repair workbench ----
+    p_inspect = add_parser("inspect", help="seal an actual inspection chart to a locked canvas")
+    p_inspect.add_argument("lock_id")
+    p_inspect.add_argument("--damaged", nargs="*", default=[], help="damaged cells as x,y")
+    p_inspect.add_argument("--inspection-id", default=None)
+    p_inspect.add_argument("--format", choices=["text", "json"], default="text")
+    p_inspect.set_defaults(func=cmd_inspect)
+
+    p_box = add_parser("box", help="save a numbered oriented piece box")
+    p_box.add_argument("source", help="JSON file or inline JSON of the piece list")
+    p_box.add_argument("--box-id", default=None)
+    p_box.add_argument("--complete", action="store_true", help="declare the box complete")
+    p_box.add_argument("--format", choices=["text", "json"], default="text")
+    p_box.set_defaults(func=cmd_box)
+
+    p_plan = add_parser("plan-case", help="derive repair cells and seal a placement ledger")
+    p_plan.add_argument("lock_id")
+    p_plan.add_argument("inspection_id")
+    group = p_plan.add_mutually_exclusive_group(required=True)
+    group.add_argument("--box", help="saved box id")
+    group.add_argument("--box-file", help="JSON file or inline JSON of the piece list")
+    p_plan.add_argument("--seams", default=None, help="JSON file or inline seams object")
+    p_plan.add_argument("--forbid", nargs="*", default=[], help="forbidden edges as x,y:x,y")
+    p_plan.add_argument("--allow", nargs="*", default=[], help="allowed edges as x,y:x,y")
+    p_plan.add_argument("--complete", action="store_true", help="declare the box complete")
+    p_plan.add_argument("--case-id", default=None)
+    p_plan.add_argument("--format", choices=["text", "json"], default="text")
+    p_plan.set_defaults(func=cmd_plan_case)
+
+    p_open = add_parser("open-case", help="reopen a sealed case and render its retained diagram")
+    p_open.add_argument("case_id")
+    p_open.add_argument("--format", choices=["text", "json"], default="text")
+    p_open.set_defaults(func=cmd_open_case)
+
+    p_explain = add_parser("explain", help="explain whether a candidate piece is a legal placement")
+    p_explain.add_argument("case_id")
+    p_explain.add_argument("--cells", nargs="*", default=[], help="two cells as x,y")
+    p_explain.add_argument("--orientation", choices=["H", "V", "h", "v", "horizontal", "vertical"], default="H")
+    p_explain.add_argument("--x", type=int, default=None)
+    p_explain.add_argument("--y", type=int, default=None)
+    p_explain.add_argument("--piece", default=None)
+    p_explain.add_argument("--format", choices=["text", "json"], default="text")
+    p_explain.set_defaults(func=cmd_explain)
+
+    p_issue = add_parser("issue-case", help="requisition a ready case's pieces exactly once")
+    p_issue.add_argument("case_id")
+    p_issue.add_argument("--format", choices=["text", "json"], default="text")
+    p_issue.set_defaults(func=cmd_issue_case)
+
+    p_verify = add_parser("verify-case", help="recompute a sealed case from lock+inspection")
+    p_verify.add_argument("case_id")
+    p_verify.add_argument("--format", choices=["text", "json"], default="text")
+    p_verify.set_defaults(func=cmd_verify_case)
+
+    p_cases = add_parser("cases", help="list sealed cases")
+    p_cases.add_argument("--format", choices=["text", "json"], default="text")
+    p_cases.set_defaults(func=cmd_list_cases)
 
     p_test = add_parser("selftest", aliases=["acceptance"], help="run the built-in acceptance narrative")
     p_test.add_argument("--quiet", action="store_true")
